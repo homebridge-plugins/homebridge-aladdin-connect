@@ -71,7 +71,7 @@
         "title": "Remember the login across restarts",
         "type": "boolean",
         "default": true,
-        "description": "Keeps Genie's refresh token in a file only the Homebridge user can read (.aladdin-connect-login.json in the Homebridge storage folder), so a restart doesn't send the password again. The password is then only sent when Genie's login runs out (after 30 days with Cognito's default settings) or Genie ends it. Turn off to log in with the password at every start, as before."
+        "description": "Keeps Genie's refresh token in a file only the Homebridge user can read (.aladdin-connect-login.json in the Homebridge storage folder), so a restart doesn't send the password again. The token gives access to the account until it runs out and is included in Homebridge backups. The password is then only sent when Genie's login runs out (after 30 days with Cognito's default settings) or Genie ends it. Turn off to log in with the password at every start, as before."
       }
     }
   },

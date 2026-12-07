@@ -33,7 +33,7 @@ export function readSecretFile(setting: string, configured: string): SecretFile 
   if (!path.isAbsolute(file)) {
     return {
       value: '',
-      problem: `${setting} must be the full path of a file (starting with / or ~/)`,
+      problem: `${setting} must be the full path of a file (~/ is allowed)`,
     };
   }
   let value: string;

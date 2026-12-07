@@ -413,7 +413,7 @@ test("passwordFile that can't be used: an error, no login sent, no fallback to t
     [secretFile("\n"), "is empty"],
     [
       "relative/pw",
-      "passwordFile must be the full path of a file (starting with / or ~/)",
+      "passwordFile must be the full path of a file (~/ is allowed)",
     ],
   ]) {
     const { c, fake, lines } = makeClient({
@@ -588,4 +588,24 @@ test("without a storage folder (as before) nothing is written", async () => {
   const { c, fake } = makeClient({ password: "secret" });
   await c.getAllDoors();
   assert.deepEqual(flowsOf(fake), ["USER_PASSWORD_AUTH"]);
+});
+
+test("a refresh that hands out a new refresh token (rotation) keeps the new one", async () => {
+  const storage = tmpDir();
+  await makeClient({ password: "secret" }, storage).c.getAllDoors();
+  const next = makeClient({ password: "secret" }, storage);
+  const original = next.fake.adapter;
+  next.c.session.defaults.adapter = async (config) => {
+    const response = await original(config);
+    const body = JSON.parse(config.data || "{}");
+    if (body.AuthFlow === "REFRESH_TOKEN_AUTH") {
+      response.data.AuthenticationResult.RefreshToken = "refresh-rotated";
+    }
+    return response;
+  };
+  await next.c.getAllDoors();
+  const saved = JSON.parse(
+    fs.readFileSync(path.join(storage, ".aladdin-connect-login.json"), "utf8"),
+  );
+  assert.equal(saved.refreshToken, "refresh-rotated");
 });

@@ -37,10 +37,10 @@ mkdir -p ~/.secrets && chmod 700 ~/.secrets
 }]
 ```
 
-- The file is read at each login, so a corrected file works without a restart. A final line ending is ignored.
+- The file is read at each login, so a corrected file works without a restart. Spaces and line endings around the password are ignored (Aladdin Connect passwords can't start or end with a space).
 - When `passwordFile` is set it is always used. If it is missing, empty or unreadable, the plugin logs an error and doesn't log in; it never falls back to `password`, which would hide the mistake.
 - The plugin warns when every user of the computer can read the file, with the `chmod 600` to fix it. A file shared only with the Homebridge user's group (mode 640) is fine.
 
 ### Remembering the login
 
-The plugin keeps Genie's refresh token across restarts in `.aladdin-connect-login.json` in the Homebridge storage folder, readable only by the user Homebridge runs as. A restart then refreshes the login instead of sending the password again; the password is only sent when that token runs out (after 30 days with Cognito's default settings) or Genie ends the login. The file never contains the password. Set `rememberLogin` to `false` to turn this off: the file is removed and the plugin logs in with the password at every start, as before.
+The plugin keeps Genie's refresh token across restarts in `.aladdin-connect-login.json` in the Homebridge storage folder, readable only by the user Homebridge runs as. A restart then refreshes the login instead of sending the password again; the password is only sent when that token runs out (after 30 days with Cognito's default settings) or Genie ends the login. The file never contains the password, but the refresh token in it gives access to the account until it runs out, and like everything in the storage folder it is included in Homebridge backups. This is on by default; set `rememberLogin` to `false` to turn it off: the file is removed and the plugin logs in with the password at every start, as before.

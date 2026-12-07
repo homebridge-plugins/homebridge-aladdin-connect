@@ -606,7 +606,9 @@ export class AladdinConnect {
     this.refreshToken = result.RefreshToken ?? this.refreshToken;
     this.cognitoUsername =
       AladdinConnect.cognitoUsernameFrom(result.IdToken) ?? this.cognitoUsername;
-    if (flow === 'USER_PASSWORD_AUTH') {
+    // Keep the login after a password login, and after a refresh that hands out a new refresh
+    // token (Cognito's refresh-token rotation, when enabled, cancels the old one).
+    if (flow === 'USER_PASSWORD_AUTH' || result.RefreshToken) {
       this.saveLogin();
     }
     this.log.debug(
