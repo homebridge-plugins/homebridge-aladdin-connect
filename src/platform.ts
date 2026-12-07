@@ -29,7 +29,11 @@ export class GenieAladdinConnectHomebridgePlatform implements DynamicPlatformPlu
   ) {
     this.Service = this.api.hap.Service;
     this.Characteristic = this.api.hap.Characteristic;
-    this.aladdinConnect = new AladdinConnect(log, <AladdinConnectConfig>(<unknown>config));
+    this.aladdinConnect = new AladdinConnect(
+      log,
+      <AladdinConnectConfig>(<unknown>config),
+      this.api.user.storagePath(),
+    );
     this.api.on(APIEvent.DID_FINISH_LAUNCHING, async () => this.discoverDevices());
   }
 

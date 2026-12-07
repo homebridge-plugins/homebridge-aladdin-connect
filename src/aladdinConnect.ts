@@ -6,6 +6,9 @@ import PubSub from 'pubsub-js';
 import Token = PubSubJS.Token;
 import AsyncLock from 'async-lock';
 import { createHmac } from 'crypto';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import * as path from 'path';
+import { readSecretFile } from './credentials';
 
 interface AwsCognitoInitiateAuthResponse {
   AuthenticationResult: AwsCognitoAuthenticationResult;
@@ -104,7 +107,11 @@ enum AladdinLink {
 
 export interface AladdinConnectConfig {
   username: string;
-  password: string;
+  password?: string;
+  /** Instead of password: the full path of a file holding only the password. */
+  passwordFile?: string;
+  /** Keep the login (refresh token) across restarts, so the password is only sent when needed. */
+  rememberLogin?: boolean;
   batteryLowLevel?: number;
   doorStatusPollInterval?: number;
   logApiResponses?: boolean;
@@ -162,10 +169,32 @@ export class AladdinConnect {
 
   private consecutivePollFailures = 0;
 
+  // Where the login is kept across restarts (null: not kept).
+  private readonly loginFile: string | null;
+
+  /** Name of the file in Homebridge's storage folder that keeps the login across restarts. */
+  static readonly LOGIN_FILE = '.aladdin-connect-login.json';
+
+  /**
+   * @param storagePath Homebridge's storage folder; when given (and rememberLogin isn't false), the
+   * refresh token is kept there in a file only the Homebridge user can read, so a restart doesn't
+   * send the password again. The password is still needed when the refresh token runs out (30 days
+   * with Cognito's default settings) and whenever Genie ends the login.
+   */
   constructor(
     public readonly log: Logger,
     private readonly config: AladdinConnectConfig,
+    storagePath?: string,
   ) {
+    this.loginFile =
+      storagePath && config.rememberLogin !== false
+        ? path.join(storagePath, AladdinConnect.LOGIN_FILE)
+        : null;
+    this.checkPasswordFile();
+    this.loadLogin();
+    if (!this.loginFile && storagePath) {
+      this.forgetLogin(path.join(storagePath, AladdinConnect.LOGIN_FILE));
+    }
     this.session = axios.create({
       httpsAgent: new https.Agent({ keepAlive: true }),
       timeout: AladdinConnect.API_TIMEOUT,
@@ -180,6 +209,109 @@ export class AladdinConnect {
       retryDelay: axiosRetry.exponentialDelay,
       shouldResetTimeout: true,
     });
+  }
+
+  /** At startup: say once if the password file can't be used or other users can read it. */
+  private checkPasswordFile(): void {
+    if (!this.config.passwordFile?.trim()) {
+      return;
+    }
+    const { problem, warning } = readSecretFile('passwordFile', this.config.passwordFile);
+    if (problem) {
+      this.log.error('[API] %s; logging in with the password will fail until it is fixed', problem);
+    }
+    if (warning) {
+      this.log.warn('[API] %s', warning);
+    }
+  }
+
+  /**
+   * The password for a full login: from passwordFile when that is set (read again each time, so a
+   * fixed file is picked up without a restart), else the password setting. A password file that
+   * can't be used stops the login; it never falls back to the password setting, which would hide
+   * the mistake.
+   */
+  private password(): string {
+    if (this.config.passwordFile?.trim()) {
+      const { value, problem } = readSecretFile('passwordFile', this.config.passwordFile);
+      if (problem) {
+        throw new Error(problem);
+      }
+      return value;
+    }
+    if (!this.config.password) {
+      throw new Error(
+        'No password set: enter it in "password", or the path of a file in "passwordFile"',
+      );
+    }
+    return this.config.password;
+  }
+
+  /** The login kept by an earlier run, if it is for this account. */
+  private loadLogin(): void {
+    if (!this.loginFile) {
+      return;
+    }
+    let saved: { username?: unknown; cognitoUsername?: unknown; refreshToken?: unknown };
+    try {
+      saved = JSON.parse(readFileSync(this.loginFile, 'utf8'));
+    } catch {
+      return; // none yet, or unreadable: log in with the password as usual
+    }
+    if (
+      typeof saved?.refreshToken === 'string' &&
+      saved.refreshToken &&
+      typeof saved.username === 'string' &&
+      saved.username.toLowerCase() === (this.config.username ?? '').toLowerCase()
+    ) {
+      this.refreshToken = saved.refreshToken;
+      this.cognitoUsername =
+        typeof saved.cognitoUsername === 'string' ? saved.cognitoUsername : null;
+      this.log.debug('[API] Using the login kept from the last run');
+    }
+  }
+
+  /** Keep the login for the next run, readable only by the user Homebridge runs as. */
+  private saveLogin(): void {
+    if (!this.loginFile || !this.refreshToken) {
+      return;
+    }
+    const tmp = `${this.loginFile}.${process.pid}.tmp`;
+    try {
+      writeFileSync(
+        tmp,
+        JSON.stringify({
+          username: this.config.username,
+          cognitoUsername: this.cognitoUsername,
+          refreshToken: this.refreshToken,
+          savedAt: new Date().toISOString(),
+        }),
+        { mode: 0o600 },
+      );
+      renameSync(tmp, this.loginFile);
+    } catch (error: unknown) {
+      this.log.debug(
+        '[API] Could not keep the login for the next run (%s)',
+        AladdinConnect.describeError(error),
+      );
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // nothing was written
+      }
+    }
+  }
+
+  /** Remove a kept login (Genie ended it, or rememberLogin was turned off). */
+  private forgetLogin(file: string | null = this.loginFile): void {
+    if (!file) {
+      return;
+    }
+    try {
+      unlinkSync(file);
+    } catch {
+      // there was none
+    }
   }
 
   subscribe(door: AladdinDoor, func: (info: AladdinDoor) => void): Token {
@@ -413,6 +545,7 @@ export class AladdinConnect {
             AladdinConnect.describeError(error),
           );
           this.refreshToken = null;
+          this.forgetLogin();
         }
       }
       try {
@@ -441,7 +574,7 @@ export class AladdinConnect {
       flow === 'USER_PASSWORD_AUTH'
         ? {
             USERNAME: this.config.username,
-            PASSWORD: this.config.password,
+            PASSWORD: this.password(),
             SECRET_HASH: secretHash,
           }
         : { REFRESH_TOKEN: this.refreshToken, SECRET_HASH: secretHash };
@@ -473,6 +606,9 @@ export class AladdinConnect {
     this.refreshToken = result.RefreshToken ?? this.refreshToken;
     this.cognitoUsername =
       AladdinConnect.cognitoUsernameFrom(result.IdToken) ?? this.cognitoUsername;
+    if (flow === 'USER_PASSWORD_AUTH') {
+      this.saveLogin();
+    }
     this.log.debug(
       '[API] %s; token valid for %ds',
       flow === 'USER_PASSWORD_AUTH' ? 'Logged in' : 'Refreshed access token',

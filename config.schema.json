@@ -20,7 +20,12 @@
       "password": {
         "title": "Password",
         "type": "string",
-        "required": true
+        "description": "Leave empty when using Password File."
+      },
+      "passwordFile": {
+        "title": "Password File (optional)",
+        "type": "string",
+        "description": "Instead of Password: the full path of a file holding only your Aladdin Connect password, e.g. ~/.secrets/aladdin-password. Keeps it out of config.json, this settings page and backups. The file must be readable by the user Homebridge runs as; make it private with chmod 600. A file set here is always used; one that can't be read stops the login instead of falling back to Password."
       },
       "batteryLowLevel": {
         "title": "Low battery warning threshold level (in percent)",
@@ -61,6 +66,12 @@
           "title": "Device ID",
           "type": "string"
         }
+      },
+      "rememberLogin": {
+        "title": "Remember the login across restarts",
+        "type": "boolean",
+        "default": true,
+        "description": "Keeps Genie's refresh token in a file only the Homebridge user can read (.aladdin-connect-login.json in the Homebridge storage folder), so a restart doesn't send the password again. The password is then only sent when Genie's login runs out (after 30 days with Cognito's default settings) or Genie ends it. Turn off to log in with the password at every start, as before."
       }
     }
   },
@@ -68,12 +79,14 @@
     "name",
     "username",
     { "key": "password", "type": "password" },
+    "passwordFile",
     {
       "type": "section",
       "title": "Advanced Settings",
       "expandable": true,
       "expanded": false,
       "items": [
+        "rememberLogin",
         "batteryLowLevel",
         "doorStatusPollInterval",
         "logApiResponses",
