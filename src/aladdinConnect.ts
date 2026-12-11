@@ -6,6 +6,7 @@ import PubSub from 'pubsub-js';
 import Token = PubSubJS.Token;
 import AsyncLock from 'async-lock';
 import { createHmac } from 'crypto';
+import { GenieRealtime, RealtimeCredentials, RealtimeDoorEvent } from './realtime';
 
 interface AwsCognitoInitiateAuthResponse {
   AuthenticationResult: AwsCognitoAuthenticationResult;
@@ -18,6 +19,12 @@ interface AwsCognitoAuthenticationResult {
   ExpiresIn: number;
   IdToken: string;
   AccessToken: string;
+}
+
+interface AladdinMqttTokenEntity {
+  token: string;
+  signature: string;
+  expiration: number;
 }
 
 interface AladdinDevicesEntity {
@@ -110,6 +117,7 @@ export interface AladdinConnectConfig {
   logApiResponses?: boolean;
   logDoorStateChanges?: boolean;
   showShared?: boolean;
+  realtimeUpdates?: boolean;
 }
 
 /**
@@ -161,6 +169,12 @@ export class AladdinConnect {
   >();
 
   private consecutivePollFailures = 0;
+
+  // The latest status of every door, from polls and real-time events.
+  private readonly latestDoors = new Map<string, AladdinDoor>();
+  // When each door last got a real-time event, so an older poll response cannot undo it.
+  private readonly realtimeUpdatedAt = new Map<string, number>();
+  private realtime: GenieRealtime | null = null;
 
   constructor(
     public readonly log: Logger,
@@ -230,6 +244,7 @@ export class AladdinConnect {
     }
     this.log.debug('[API] Polling status for all doors');
     let nextPollMs: number;
+    const startedAt = Date.now();
     try {
       const doors = await this.getAllDoors();
       if (this.consecutivePollFailures > 0) {
@@ -239,11 +254,17 @@ export class AladdinConnect {
         );
       }
       this.consecutivePollFailures = 0;
-      doors.forEach((doorStatus) => {
-        PubSub.publish(AladdinConnect.doorStatusTopic(doorStatus), doorStatus);
-      });
-      this.settlePendingCommands(doors);
-      const moving = doors.some((door) =>
+      for (const door of doors) {
+        const key = AladdinConnect.doorKey(door);
+        // A real-time event that arrived while this poll was in flight is newer than the poll.
+        if ((this.realtimeUpdatedAt.get(key) ?? 0) > startedAt) {
+          continue;
+        }
+        this.latestDoors.set(key, door);
+        PubSub.publish(AladdinConnect.doorStatusTopic(door), door);
+      }
+      this.settlePendingCommands([...this.latestDoors.values()]);
+      const moving = [...this.latestDoors.values()].some((door) =>
         [AladdinDoorStatus.OPENING, AladdinDoorStatus.CLOSING].includes(door.status),
       );
       nextPollMs =
@@ -287,6 +308,85 @@ export class AladdinConnect {
         this.pendingCommands.delete(key);
       }
     }
+  }
+
+  /**
+   * Listen to Genie's real-time door feed, so changes reach HomeKit as soon as Genie knows about
+   * them instead of at the next poll. Polling keeps running as a fallback.
+   */
+  startRealtimeUpdates(): void {
+    if (this.realtime || this.config.realtimeUpdates === false) {
+      return;
+    }
+    this.realtime = new GenieRealtime(
+      this.log,
+      () => this.getRealtimeCredentials(),
+      (event) => this.applyRealtimeEvent(event),
+      // Catch up on anything missed while disconnected.
+      () => this.schedulePoll(0),
+      !!this.config.logApiResponses,
+    );
+    this.realtime.start();
+  }
+
+  stopRealtimeUpdates(): void {
+    this.realtime?.stop();
+    this.realtime = null;
+  }
+
+  private async getRealtimeCredentials(): Promise<RealtimeCredentials> {
+    let userSub: string | null = null;
+    const response: AxiosResponse<AladdinMqttTokenEntity> = await this.withAccessToken((token) => {
+      userSub = AladdinConnect.jwtClaim(token, 'sub');
+      return this.session.get(`https://${AladdinConnect.API_HOST}/mqtt/token`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    });
+    const { token, signature, expiration } = response.data ?? {};
+    if (!token || !signature || !userSub) {
+      throw new Error('Genie did not return a usable feed token');
+    }
+    return {
+      token,
+      signature,
+      // Genie sends milliseconds; accept seconds too in case that ever changes.
+      expiresAt: expiration > 1e12 ? expiration : expiration * 1000,
+      userSub,
+    };
+  }
+
+  /** Apply a door event from the real-time feed. */
+  applyRealtimeEvent(event: RealtimeDoorEvent): void {
+    if (
+      typeof event.serial !== 'string' ||
+      typeof event.door !== 'number' ||
+      typeof event.door_status !== 'number' ||
+      !(event.door_status in AladdinDoorStatus)
+    ) {
+      this.log.debug('[Realtime] Ignoring event without a door status: %s', JSON.stringify(event));
+      return;
+    }
+    const door = [...this.latestDoors.values()].find(
+      (d) => d.serialNumber === event.serial && d.index === event.door,
+    );
+    if (!door) {
+      this.log.debug('[Realtime] Ignoring event for a door that is not set up: %s', event.serial);
+      return;
+    }
+    const key = AladdinConnect.doorKey(door);
+    this.realtimeUpdatedAt.set(key, Date.now());
+    if (door.status === event.door_status) {
+      return;
+    }
+    const updated: AladdinDoor = { ...door, status: event.door_status };
+    this.latestDoors.set(key, updated);
+    this.log.debug(
+      '[Realtime] %s is now %s',
+      door.name,
+      AladdinDoorStatus[event.door_status] ?? event.door_status,
+    );
+    PubSub.publish(AladdinConnect.doorStatusTopic(updated), updated);
+    this.settlePendingCommands([...this.latestDoors.values()]);
   }
 
   async getAllDoors(): Promise<AladdinDoor[]> {
@@ -482,9 +582,13 @@ export class AladdinConnect {
   }
 
   private static cognitoUsernameFrom(idToken: string | undefined): string | null {
+    return AladdinConnect.jwtClaim(idToken, 'cognito:username');
+  }
+
+  private static jwtClaim(jwt: string | undefined, claim: string): string | null {
     try {
-      const payload = JSON.parse(Buffer.from(idToken?.split('.')[1] ?? '', 'base64url').toString());
-      return typeof payload['cognito:username'] === 'string' ? payload['cognito:username'] : null;
+      const payload = JSON.parse(Buffer.from(jwt?.split('.')[1] ?? '', 'base64url').toString());
+      return typeof payload[claim] === 'string' ? payload[claim] : null;
     } catch {
       return null;
     }

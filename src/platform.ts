@@ -31,6 +31,7 @@ export class GenieAladdinConnectHomebridgePlatform implements DynamicPlatformPlu
     this.Characteristic = this.api.hap.Characteristic;
     this.aladdinConnect = new AladdinConnect(log, <AladdinConnectConfig>(<unknown>config));
     this.api.on(APIEvent.DID_FINISH_LAUNCHING, async () => this.discoverDevices());
+    this.api.on(APIEvent.SHUTDOWN, () => this.aladdinConnect.stopRealtimeUpdates());
   }
 
   configureAccessory(accessory: PlatformAccessory) {
@@ -96,6 +97,10 @@ export class GenieAladdinConnectHomebridgePlatform implements DynamicPlatformPlu
         orphanedAccessories.map(({ displayName }) => displayName).join(', '),
       );
       this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, orphanedAccessories);
+    }
+
+    if (discoveredUUIDs.size > 0) {
+      this.aladdinConnect.startRealtimeUpdates();
     }
   }
 }
