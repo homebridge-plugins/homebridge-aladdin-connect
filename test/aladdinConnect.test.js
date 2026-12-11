@@ -337,3 +337,108 @@ test("backs off while Genie is unreachable and recovers", async () => {
   await client.poll();
   assert.equal(scheduled.at(-1), 15000);
 });
+
+// Real-time feed. Events are fed straight in, the way the MQTT client hands them over.
+// Records the latest status published for the test door.
+function watchDoor() {
+  const seen = {};
+  client.subscribe(
+    { deviceId: 42, index: 1, name: "Garage Door" },
+    (info) => (seen.last = info),
+  );
+  return seen;
+}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+const event = (door_status, extra = {}) => ({
+  eventType: "state",
+  serial: "ABCDEF123456",
+  door: 1,
+  door_status,
+  device_status: 1,
+  ...extra,
+});
+
+test("a real-time event updates the door without waiting for a poll", async () => {
+  const sub = watchDoor();
+  await client.poll();
+  await flush();
+  assert.equal(sub.last.status, 4);
+  const fetches = deviceFetches();
+  client.applyRealtimeEvent(event(2)); // OPENING
+  await flush();
+  assert.equal(sub.last.status, 2);
+  assert.equal(sub.last.name, "Garage Door");
+  assert.equal(deviceFetches(), fetches);
+});
+
+test("events for other doors, or without a valid status, are ignored", async () => {
+  const sub = watchDoor();
+  await client.poll();
+  await flush();
+  client.applyRealtimeEvent(event(2, { serial: "OTHER" }));
+  client.applyRealtimeEvent(event(2, { door: 2 }));
+  client.applyRealtimeEvent(event(42));
+  client.applyRealtimeEvent({ eventType: "RF_LEARN", serial: "ABCDEF123456" });
+  await flush();
+  assert.equal(sub.last.status, 4);
+});
+
+test("a poll that started before a real-time event does not undo it", async () => {
+  const sub = watchDoor();
+  await client.poll();
+  await flush();
+  const adapter = api.adapter;
+  client.session.defaults.adapter = async (config) => {
+    if (config.url.endsWith("/devices")) {
+      client.applyRealtimeEvent(event(2)); // arrives while the poll is in flight
+    }
+    return adapter(config); // still says CLOSED
+  };
+  await client.poll();
+  await flush();
+  assert.equal(sub.last.status, 2);
+  client.session.defaults.adapter = adapter;
+  api.doorStatus = 1;
+  await client.poll(); // a later poll applies again
+  await flush();
+  assert.equal(sub.last.status, 1);
+});
+
+test("a real-time event at the commanded position stops fast polling", async () => {
+  const { scheduled } = recordPolls();
+  await client.poll();
+  const [d] = await client.getAllDoors();
+  await client.setDoorStatus(d, 1); // OPEN
+  client.applyRealtimeEvent(event(1));
+  api.doorStatus = 1;
+  await client.poll();
+  assert.equal(scheduled.at(-1), 15000);
+});
+
+test("the feed token is fetched with the account's access token and user ID", async () => {
+  const adapter = api.adapter;
+  // An access token whose payload is {"sub":"user-123"}.
+  const access = `x.${Buffer.from('{"sub":"user-123"}').toString("base64url")}.x`;
+  client.accessToken = access;
+  client.accessTokenExpiresAt = Date.now() + 60000;
+  client.session.defaults.adapter = async (config) => {
+    if (config.url.endsWith("/mqtt/token")) {
+      assert.equal(config.headers.Authorization, `Bearer ${access}`);
+      return {
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+        data: { token: "t", signature: "s", expiration: 1900000000000 },
+      };
+    }
+    return adapter(config);
+  };
+  const creds = await client.getRealtimeCredentials();
+  assert.deepEqual(creds, {
+    token: "t",
+    signature: "s",
+    expiresAt: 1900000000000,
+    userSub: "user-123",
+  });
+});

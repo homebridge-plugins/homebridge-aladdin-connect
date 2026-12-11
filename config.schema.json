@@ -46,6 +46,12 @@
         "type": "boolean",
         "default": true
       },
+      "realtimeUpdates": {
+        "title": "Real-time door updates",
+        "description": "Listen to Genie's live door feed (the one the Aladdin Connect app uses), so changes show in HomeKit within a second or two. Polling keeps running as a backup.",
+        "type": "boolean",
+        "default": true
+      },
       "showShared": {
         "title": "Show doors that have been shared with me",
         "type": "boolean",
@@ -75,6 +81,7 @@
       "expanded": false,
       "items": [
         "batteryLowLevel",
+        "realtimeUpdates",
         "doorStatusPollInterval",
         "logApiResponses",
         "logDoorStateChanges",
