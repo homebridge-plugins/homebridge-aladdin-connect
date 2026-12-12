@@ -2,6 +2,7 @@
 // axios adapter, so the real retry and caching behaviour is exercised without network access.
 const { test, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
+const { format } = require("node:util");
 const { AxiosError } = require("axios");
 const { AladdinConnect } = require("../dist/aladdinConnect");
 
@@ -28,6 +29,8 @@ function fakeApi() {
     expiresIn: 3600,
     refreshStatus: 200,
     rejectTokens: [],
+    commandStatus: 200,
+    commandBody: {},
   };
   api.adapter = async (config) => {
     const url = config.url;
@@ -74,6 +77,12 @@ function fakeApi() {
             : {},
         );
       }
+      if (api.authStatus !== 200) {
+        return reply(api.authStatus, {
+          __type: "NotAuthorizedException",
+          message: "Incorrect username or password.",
+        });
+      }
       return reply(api.authStatus, {
         AuthenticationResult: {
           AccessToken: `token-${api.calls.length}`,
@@ -104,7 +113,7 @@ function fakeApi() {
       });
     }
     if (url.includes("/command/")) {
-      return reply(200, {});
+      return reply(api.commandStatus, api.commandBody);
     }
     return reply(404, {});
   };
@@ -237,6 +246,67 @@ test("a token rejected by Genie (401) is replaced and the request retried once",
   const doors = await client.getAllDoors();
   assert.equal(doors.length, 1);
   assert.equal(logins(), 2);
+});
+
+function captureErrors() {
+  const errors = [];
+  client.log = { ...log, error: (...args) => errors.push(format(...args)) };
+  return errors;
+}
+
+test("a command Genie refuses logs its whole response", async () => {
+  const errors = captureErrors();
+  const [d] = await client.getAllDoors();
+  api.commandStatus = 400;
+  api.commandBody = {
+    error: "Door is already closed",
+    type: "BusinessLogicError",
+  };
+  await assert.rejects(client.setDoorStatus(d, 0));
+  assert.deepEqual(errors, [
+    '[API] An error occurred sending command CLOSE_DOOR to door Garage Door; HTTP 400: {"error":"Door is already closed","type":"BusinessLogicError"}',
+  ]);
+});
+
+test("a response with a message and other fields is logged whole", async () => {
+  const errors = captureErrors();
+  const [d] = await client.getAllDoors();
+  api.commandStatus = 400;
+  api.commandBody = { message: "Bad Request", error: "Door is busy" };
+  await assert.rejects(client.setDoorStatus(d, 1));
+  assert.match(
+    errors[0],
+    /; HTTP 400: \{"message":"Bad Request","error":"Door is busy"\}$/,
+  );
+});
+
+test("a rejected command with an empty body logs just the status", async () => {
+  const errors = captureErrors();
+  const [d] = await client.getAllDoors();
+  api.commandStatus = 400;
+  api.commandBody = "";
+  await assert.rejects(client.setDoorStatus(d, 0));
+  assert.deepEqual(errors, [
+    "[API] An error occurred sending command CLOSE_DOOR to door Garage Door; HTTP 400",
+  ]);
+});
+
+test("a long text body is logged on one line and cut at 500 characters", async () => {
+  const errors = captureErrors();
+  const [d] = await client.getAllDoors();
+  api.commandStatus = 400;
+  api.commandBody = `<html>\n  <body>\n${"x".repeat(600)}\n</body>\n</html>`;
+  await assert.rejects(client.setDoorStatus(d, 1));
+  const detail = errors[0].split("; HTTP 400: ")[1];
+  assert.equal(detail, `<html> <body> ${"x".repeat(486)}…`);
+});
+
+test("a Cognito error is described by its message alone", async () => {
+  const errors = captureErrors();
+  api.authStatus = 400;
+  await assert.rejects(client.getAllDoors());
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /; HTTP 400: Incorrect username or password\.$/);
 });
 
 // Poll scheduling: replace the timer with a recorder and drive poll() by hand.
