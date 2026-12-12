@@ -136,6 +136,8 @@ export class AladdinConnect {
 
   private static readonly API_HOST = 'api.smartgarage.systems';
   private static readonly API_TIMEOUT = 5000;
+  // Longest error response body quoted in a log line.
+  private static readonly ERROR_DETAIL_MAX_LENGTH = 500;
 
   private static readonly AUTH_HOST = 'cognito-idp.us-east-2.amazonaws.com';
   private static readonly AUTH_CLIENT_ID = '27iic8c3bvslqngl3hso83t74b';
@@ -499,18 +501,37 @@ export class AladdinConnect {
     return type.endsWith('NotAuthorizedException');
   }
 
-  /** A short, log-friendly description of an error, including Genie/Cognito's own message. */
+  /** A short, log-friendly description of an error, including Genie/Cognito's own reason. */
   static describeError(error: unknown): string {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;
-      const data = error.response?.data as { message?: string; __type?: string } | undefined;
-      const detail = data?.message || data?.__type;
       if (status) {
+        const detail = AladdinConnect.errorDetail(error.response?.data);
         return `HTTP ${status}${detail ? `: ${detail}` : ''}`;
       }
       return error.code ? `${error.code}: ${error.message}` : error.message;
     }
     return error instanceof Error ? error.message : String(error);
+  }
+
+  /**
+   * The reason in an error response: just its message for Cognito's { __type, message } shape,
+   * otherwise the whole body, since Genie's command errors put their reason in other fields.
+   */
+  private static errorDetail(data: unknown): string {
+    if (data === undefined || data === null || data === '') {
+      return '';
+    }
+    if (typeof data === 'object') {
+      const { message, __type, ...rest } = data as Record<string, unknown>;
+      if (Object.keys(rest).length === 0 && (message || __type)) {
+        return String(message || __type);
+      }
+    }
+    const text = typeof data === 'string' ? data : JSON.stringify(data);
+    return text.length > AladdinConnect.ERROR_DETAIL_MAX_LENGTH
+      ? `${text.slice(0, AladdinConnect.ERROR_DETAIL_MAX_LENGTH)}…`
+      : text;
   }
 
   private get pollIntervalMs(): number {
