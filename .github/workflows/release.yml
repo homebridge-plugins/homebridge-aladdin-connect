@@ -19,13 +19,30 @@ jobs:
     with:
       ref_name: ${{ github.ref_name }}
 
-  # 2️⃣ Update version and changelog using the scripts
+  # 2️⃣ Update version and changelog using the scripts. The bump is picked here, not by
+  # update-version, so the major/minor/patch label Dependabot puts on its own PRs doesn't count.
+  pick-version-bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      version_bump: ${{ steps.pick.outputs.version_bump }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: pick
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/pick-version-bump.cjs
+
   update-version:
-    needs: determine-release-type
+    needs: [determine-release-type, pick-version-bump]
     uses: homebridge/.github/.github/workflows/update-version.yml@latest
     with:
       release_type: ${{ needs.determine-release-type.outputs.release_type }}
       is_esm: ${{ needs.determine-release-type.outputs.is_esm == 'true' }}
+      version_bump: ${{ needs.pick-version-bump.outputs.version_bump }}
 
   # 3️⃣ Publish to NPM and create GitHub release
   publish-release:
@@ -54,7 +71,7 @@ jobs:
   # 5️⃣ Notify if any previous job fails
   workflow-failure:
     if: ${{ failure() }}
-    needs: [determine-release-type, update-version, publish-release, promote-branch]
+    needs: [determine-release-type, pick-version-bump, update-version, publish-release, promote-branch]
     uses: homebridge/.github/.github/workflows/report-failure.yml@latest
     with:
       workflow_name: ${{ github.workflow }}
