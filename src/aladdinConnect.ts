@@ -524,11 +524,15 @@ export class AladdinConnect {
     }
     if (typeof data === 'object') {
       const { message, __type, ...rest } = data as Record<string, unknown>;
-      if (Object.keys(rest).length === 0 && (message || __type)) {
-        return String(message || __type);
+      const short = message || __type;
+      if (Object.keys(rest).length === 0 && typeof short === 'string') {
+        return short;
       }
     }
-    const text = typeof data === 'string' ? data : JSON.stringify(data);
+    // One line, so an HTML error page from a proxy does not spill over several log entries.
+    const text = (typeof data === 'string' ? data : JSON.stringify(data))
+      .replace(/\s+/g, ' ')
+      .trim();
     return text.length > AladdinConnect.ERROR_DETAIL_MAX_LENGTH
       ? `${text.slice(0, AladdinConnect.ERROR_DETAIL_MAX_LENGTH)}…`
       : text;

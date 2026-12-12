@@ -254,15 +254,30 @@ function captureErrors() {
   return errors;
 }
 
-test("a rejected command logs Genie's whole response when it has no message field", async () => {
+test("a command Genie refuses logs its whole response", async () => {
   const errors = captureErrors();
   const [d] = await client.getAllDoors();
   api.commandStatus = 400;
-  api.commandBody = { error: "Door is busy", code: 7 };
-  await assert.rejects(client.setDoorStatus(d, 1));
+  api.commandBody = {
+    error: "Door is already closed",
+    type: "BusinessLogicError",
+  };
+  await assert.rejects(client.setDoorStatus(d, 0));
   assert.deepEqual(errors, [
-    '[API] An error occurred sending command OPEN_DOOR to door Garage Door; HTTP 400: {"error":"Door is busy","code":7}',
+    '[API] An error occurred sending command CLOSE_DOOR to door Garage Door; HTTP 400: {"error":"Door is already closed","type":"BusinessLogicError"}',
   ]);
+});
+
+test("a response with a message and other fields is logged whole", async () => {
+  const errors = captureErrors();
+  const [d] = await client.getAllDoors();
+  api.commandStatus = 400;
+  api.commandBody = { message: "Bad Request", error: "Door is busy" };
+  await assert.rejects(client.setDoorStatus(d, 1));
+  assert.match(
+    errors[0],
+    /; HTTP 400: \{"message":"Bad Request","error":"Door is busy"\}$/,
+  );
 });
 
 test("a rejected command with an empty body logs just the status", async () => {
@@ -274,6 +289,16 @@ test("a rejected command with an empty body logs just the status", async () => {
   assert.deepEqual(errors, [
     "[API] An error occurred sending command CLOSE_DOOR to door Garage Door; HTTP 400",
   ]);
+});
+
+test("a long text body is logged on one line and cut at 500 characters", async () => {
+  const errors = captureErrors();
+  const [d] = await client.getAllDoors();
+  api.commandStatus = 400;
+  api.commandBody = `<html>\n  <body>\n${"x".repeat(600)}\n</body>\n</html>`;
+  await assert.rejects(client.setDoorStatus(d, 1));
+  const detail = errors[0].split("; HTTP 400: ")[1];
+  assert.equal(detail, `<html> <body> ${"x".repeat(486)}…`);
 });
 
 test("a Cognito error is described by its message alone", async () => {
