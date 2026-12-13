@@ -1,7 +1,7 @@
 {
   "displayName": "Aladdin Connect",
   "name": "@homebridge-plugins/homebridge-aladdin-connect",
-  "version": "5.0.1",
+  "version": "5.0.3",
   "description": "Aladdin Connect plugin for Homebridge.",
   "license": "Apache-2.0",
   "repository": {
