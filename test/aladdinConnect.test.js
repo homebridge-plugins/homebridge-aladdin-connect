@@ -31,6 +31,8 @@ function fakeApi() {
     rejectTokens: [],
     commandStatus: 200,
     commandBody: {},
+    ownership: "owned",
+    invites: [],
   };
   api.adapter = async (config) => {
     const url = config.url;
@@ -106,11 +108,15 @@ function fakeApi() {
           {
             id: 42,
             serial_number: "ABCDEF123456",
-            ownership: "owned",
+            user_id: "owner@example.com",
+            ownership: api.ownership,
             doors: [door(api.doorStatus)],
           },
         ],
       });
+    }
+    if (url.endsWith("/invites")) {
+      return reply(200, { sent: [], recv: api.invites });
     }
     if (url.includes("/command/")) {
       return reply(api.commandStatus, api.commandBody);
@@ -278,6 +284,53 @@ test("a response with a message and other fields is logged whole", async () => {
     errors[0],
     /; HTTP 400: \{"message":"Bad Request","error":"Door is busy"\}$/,
   );
+});
+
+const commands = () => api.calls.filter((c) => c.url.includes("/command/"));
+const invite = (overrides = {}) => ({
+  id: "invite-1",
+  user_id: "owner@example.com",
+  status: "accepted",
+  is_enabled: true,
+  ...overrides,
+});
+
+test("an owned door's command sends only the command", async () => {
+  const [d] = await client.getAllDoors();
+  await client.setDoorStatus(d, 1);
+  assert.deepEqual(commands()[0].body, { command: "OPEN_DOOR" });
+  assert.equal(
+    count((c) => c.url.endsWith("/invites")),
+    0,
+  );
+});
+
+test("a shared door's command names the invite its owner shared it through", async () => {
+  api.ownership = "full";
+  api.invites = [
+    invite({ id: "other-owner", user_id: "someone@example.com" }),
+    invite({ id: "declined", status: "pending" }),
+    invite(),
+  ];
+  const [d] = await client.getAllDoors();
+  await client.setDoorStatus(d, 1);
+  assert.deepEqual(commands()[0].body, {
+    command: "OPEN_DOOR",
+    invite_id: "invite-1",
+    barrierType: "DOOR",
+  });
+});
+
+test("a shared door with no accepted invite is not commanded", async () => {
+  const errors = captureErrors();
+  api.ownership = "full";
+  api.invites = [invite({ is_enabled: false })];
+  const [d] = await client.getAllDoors();
+  await assert.rejects(client.setDoorStatus(d, 1));
+  assert.equal(commands().length, 0);
+  assert.deepEqual(errors, [
+    "[API] An error occurred sending command OPEN_DOOR to door Garage Door; no accepted invite from the owner of Garage Door was found",
+  ]);
 });
 
 test("a rejected command with an empty body logs just the status", async () => {

@@ -48,6 +48,18 @@ interface AladdinDeviceEntity {
   ownership: string;
 }
 
+interface AladdinInvitesEntity {
+  recv?: AladdinInviteEntity[];
+}
+
+interface AladdinInviteEntity {
+  id: string;
+  // The owner who shared their doors, matching the shared devices' user_id.
+  user_id: string;
+  status: string;
+  is_enabled: boolean;
+}
+
 interface AladdinDoorEntity {
   id: string;
   battery_level: number;
@@ -72,6 +84,7 @@ export interface AladdinDoor {
   name: string;
   hasBatteryLevel: boolean;
   ownership: string;
+  ownerId: string;
   status: AladdinDoorStatus;
   batteryPercent: number | null;
   fault: boolean;
@@ -321,6 +334,7 @@ export class AladdinConnect {
             // non-battery devices.
             hasBatteryLevel: (door.battery_level ?? 0) > 0,
             ownership: device.ownership,
+            ownerId: device.user_id,
             status: status,
             batteryPercent:
               linkStatus === AladdinLink.CONNECTED && batteryLevel > 0 ? batteryLevel : null,
@@ -342,10 +356,16 @@ export class AladdinConnect {
       const command = desiredStatus === AladdinDesiredDoorStatus.OPEN ? 'OPEN_DOOR' : 'CLOSE_DOOR';
       let response: AxiosResponse;
       try {
+        // Genie refuses a shared door's command ("Unauthorized Access") unless it names the invite
+        // that shared it, as the Aladdin Connect app does.
+        const body =
+          door.ownership === 'owned'
+            ? { command }
+            : { command, invite_id: await this.inviteIdFor(door), barrierType: 'DOOR' };
         response = await this.withAccessToken((token) =>
           this.session.post(
             `https://${AladdinConnect.API_HOST}/command/devices/${door.deviceId}/doors/${door.index}`,
-            { command },
+            body,
             { headers: { Authorization: `Bearer ${token}` } },
           ),
         );
@@ -369,6 +389,25 @@ export class AladdinConnect {
     this.pendingCommands.set(AladdinConnect.doorKey(door), { target: desiredStatus, deadline });
     this.schedulePoll(AladdinConnect.COMMAND_FIRST_POLL_DELAY_MS);
     return deadline;
+  }
+
+  /**
+   * The id of the accepted invite through which the door's owner shared it with this account.
+   */
+  private async inviteIdFor(door: AladdinDoor): Promise<string> {
+    const response: AxiosResponse<AladdinInvitesEntity> = await this.withAccessToken((token) =>
+      this.session.get(`https://${AladdinConnect.API_HOST}/invites`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const invite = response.data.recv?.find(
+      (invite) =>
+        invite.user_id === door.ownerId && invite.status === 'accepted' && invite.is_enabled,
+    );
+    if (!invite) {
+      throw new Error(`no accepted invite from the owner of ${door.name} was found`);
+    }
+    return invite.id;
   }
 
   /**
