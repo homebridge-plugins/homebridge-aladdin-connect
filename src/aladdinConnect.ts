@@ -2,8 +2,6 @@ import { Logger } from 'homebridge';
 import * as https from 'https';
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import axiosRetry from 'axios-retry';
-import PubSub from 'pubsub-js';
-import Token = PubSubJS.Token;
 import AsyncLock from 'async-lock';
 import { createHmac } from 'crypto';
 
@@ -132,8 +130,6 @@ export interface AladdinConnectConfig {
 export const COMMAND_TIMEOUT_MS = 60 * 1000;
 
 export class AladdinConnect {
-  private static readonly PUB_SUB_DOOR_STATUS_TOPIC = 'door';
-
   private static readonly DOOR_STATUS_POLL_INTERVAL_MS_DEFAULT = 15 * 1000;
   private static readonly DOOR_STATUS_POLL_INTERVAL_MS_MIN = 5 * 1000;
   private static readonly DOOR_STATUS_POLL_INTERVAL_MS_MAX = 60 * 1000;
@@ -168,6 +164,8 @@ export class AladdinConnect {
   private refreshToken: string | null = null;
   private cognitoUsername: string | null = null;
 
+  private readonly events = new EventTarget();
+  private readonly subscriptions = new Map<symbol, () => void>();
   private pollTimer: NodeJS.Timeout | null = null;
   // Commands still under way, by door: the position asked for and when to give up on it.
   private readonly pendingCommands = new Map<
@@ -197,15 +195,12 @@ export class AladdinConnect {
     });
   }
 
-  subscribe(door: AladdinDoor, func: (info: AladdinDoor) => void): Token {
-    const isFirstSubscription =
-      PubSub.countSubscriptions(AladdinConnect.PUB_SUB_DOOR_STATUS_TOPIC) === 0;
-    const token = PubSub.subscribe(AladdinConnect.doorStatusTopic(door), (_, data) => {
-      if (!data) {
-        return;
-      }
+  subscribe(door: AladdinDoor, func: (info: AladdinDoor) => void): symbol {
+    const key = AladdinConnect.doorKey(door);
+    const token = Symbol(key);
+    const listener = (event: Event) => {
       try {
-        func(data);
+        func((event as CustomEvent<AladdinDoor>).detail);
       } catch (error: unknown) {
         this.log.error(
           '[API] Failed to apply status update for door %s; %s',
@@ -213,20 +208,19 @@ export class AladdinConnect {
           AladdinConnect.describeError(error),
         );
       }
-    });
-    this.log.debug('[API] Status subscription added for door %s [token=%s]', door.name, token);
-
-    // When this is the first subscription, start polling to publish updates.
-    if (isFirstSubscription) {
+    };
+    this.events.addEventListener(key, listener);
+    this.subscriptions.set(token, () => this.events.removeEventListener(key, listener));
+    this.log.debug('[API] Status subscription added for door %s', door.name);
+    if (this.subscriptions.size === 1) {
       this.schedulePoll(0);
     }
     return token;
   }
 
-  // noinspection JSUnusedGlobalSymbols
-  unsubscribe(token: Token): void {
-    PubSub.unsubscribe(token);
-    this.log.debug('[API] Status subscription removed for token %s', token);
+  unsubscribe(token: symbol): void {
+    this.subscriptions.get(token)?.();
+    this.subscriptions.delete(token);
   }
 
   private schedulePoll(delayMs: number): void {
@@ -239,7 +233,7 @@ export class AladdinConnect {
   private async poll(): Promise<void> {
     this.pollTimer = null;
     // Stop polling when there are no active subscriptions.
-    if (PubSub.countSubscriptions(AladdinConnect.PUB_SUB_DOOR_STATUS_TOPIC) === 0) {
+    if (this.subscriptions.size === 0) {
       this.log.debug('[API] There are no door status subscriptions; skipping poll');
       return;
     }
@@ -255,7 +249,8 @@ export class AladdinConnect {
       }
       this.consecutivePollFailures = 0;
       doors.forEach((doorStatus) => {
-        PubSub.publish(AladdinConnect.doorStatusTopic(doorStatus), doorStatus);
+        const key = AladdinConnect.doorKey(doorStatus);
+        setImmediate(() => this.events.dispatchEvent(new CustomEvent(key, { detail: doorStatus })));
       });
       this.settlePendingCommands(doors);
       const moving = doors.some((door) =>
@@ -589,9 +584,5 @@ export class AladdinConnect {
 
   private static doorKey(door: Pick<AladdinDoor, 'deviceId' | 'index'>): string {
     return `${door.deviceId}.${door.index}`;
-  }
-
-  private static doorStatusTopic(door: AladdinDoor): string {
-    return `${AladdinConnect.PUB_SUB_DOOR_STATUS_TOPIC}.${AladdinConnect.doorKey(door)}`;
   }
 }

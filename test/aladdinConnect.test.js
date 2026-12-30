@@ -129,10 +129,9 @@ function fakeApi() {
 let api;
 let client;
 
-const PubSub = require("pubsub-js");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 
 beforeEach(() => {
-  PubSub.clearAllSubscriptions();
   api = fakeApi();
   client = new AladdinConnect(log, {
     username: "me@example.com",
@@ -365,12 +364,35 @@ test("a Cognito error is described by its message alone", async () => {
 // Poll scheduling: replace the timer with a recorder and drive poll() by hand.
 function recordPolls() {
   const scheduled = client.scheduled;
-  const sub = client.subscribe(
-    { deviceId: 42, index: 1, name: "Garage Door" },
-    (info) => (sub.last = info),
-  );
-  return { scheduled, sub };
+  client.subscribe({ deviceId: 42, index: 1, name: "Garage Door" }, () => {});
+  return { scheduled };
 }
+
+test("subscriptions are asynchronous, isolated by client and door, and removable", async () => {
+  const other = new AladdinConnect(log, client.config);
+  other.schedulePoll = () => {};
+  const d = { deviceId: 42, index: 1, name: "Garage Door" };
+  const updates = [];
+  other.subscribe(d, () => updates.push("other client"));
+  const second = client.subscribe({ ...d, index: 2 }, () =>
+    updates.push("other door"),
+  );
+  const first = client.subscribe(d, (info) => updates.push(info.name));
+  assert.deepEqual(client.scheduled, [0]);
+  await client.poll();
+  assert.deepEqual(updates, []);
+  await nextTurn();
+  assert.deepEqual(updates, ["Garage Door"]);
+  client.unsubscribe(first);
+  client.unsubscribe(first);
+  await client.poll();
+  await nextTurn();
+  assert.equal(deviceFetches(), 2);
+  assert.deepEqual(updates, ["Garage Door"]);
+  client.unsubscribe(second);
+  await client.poll();
+  assert.equal(deviceFetches(), 2);
+});
 
 test("polls every 15 s while the door is still", async () => {
   const { scheduled } = recordPolls();
