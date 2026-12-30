@@ -1,7 +1,5 @@
 import { Logger } from 'homebridge';
-import * as https from 'https';
-import axios, { AxiosInstance, AxiosResponse } from 'axios';
-import axiosRetry from 'axios-retry';
+import { HttpError, request } from './http';
 import PubSub from 'pubsub-js';
 import Token = PubSubJS.Token;
 import AsyncLock from 'async-lock';
@@ -148,7 +146,6 @@ export class AladdinConnect {
   private static readonly TOKEN_EXPIRY_MARGIN_S = 60;
 
   private static readonly API_HOST = 'api.smartgarage.systems';
-  private static readonly API_TIMEOUT = 5000;
   // Longest error response body quoted in a log line.
   private static readonly ERROR_DETAIL_MAX_LENGTH = 500;
 
@@ -161,7 +158,6 @@ export class AladdinConnect {
   private static readonly AUTH_LOCK = 'AUTH';
 
   private readonly lock = new AsyncLock();
-  private readonly session: AxiosInstance;
 
   private accessToken: string | null = null;
   private accessTokenExpiresAt = 0;
@@ -180,22 +176,7 @@ export class AladdinConnect {
   constructor(
     public readonly log: Logger,
     private readonly config: AladdinConnectConfig,
-  ) {
-    this.session = axios.create({
-      httpsAgent: new https.Agent({ keepAlive: true }),
-      timeout: AladdinConnect.API_TIMEOUT,
-    });
-    axiosRetry(this.session, {
-      retries: 3,
-      // Only retry failures that might succeed on a second attempt: network errors, throttling and
-      // server errors. Retrying 4xx responses (e.g. a bad password) only multiplies failed logins
-      // and risks locking the account.
-      retryCondition: (error) =>
-        !error.response || error.response.status === 429 || error.response.status >= 500,
-      retryDelay: axiosRetry.exponentialDelay,
-      shouldResetTimeout: true,
-    });
-  }
+  ) {}
 
   subscribe(door: AladdinDoor, func: (info: AladdinDoor) => void): Token {
     const isFirstSubscription =
@@ -306,17 +287,17 @@ export class AladdinConnect {
 
   async getAllDoors(): Promise<AladdinDoor[]> {
     return this.lock.acquire(AladdinConnect.DOOR_STATUS_LOCK, async (): Promise<AladdinDoor[]> => {
-      const response: AxiosResponse<AladdinDevicesEntity> = await this.withAccessToken((token) =>
-        this.session.get(`https://${AladdinConnect.API_HOST}/devices`, {
+      const response = await this.withAccessToken((token) =>
+        request<AladdinDevicesEntity>(`https://${AladdinConnect.API_HOST}/devices`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
       );
 
       if (this.config.logApiResponses) {
-        this.log.debug('[API] Configuration response: %s', JSON.stringify(response.data));
+        this.log.debug('[API] Configuration response: %s', JSON.stringify(response));
       }
 
-      const doors = response.data.devices.flatMap((device) =>
+      const doors = response.devices.flatMap((device) =>
         device.doors.map((door) => {
           const name = door?.name || 'Garage Door';
           const status = door?.status ?? AladdinDoorStatus.UNKNOWN;
@@ -354,7 +335,7 @@ export class AladdinConnect {
   async setDoorStatus(door: AladdinDoor, desiredStatus: AladdinDesiredDoorStatus): Promise<number> {
     await this.lock.acquire(AladdinConnect.DOOR_STATUS_LOCK, async () => {
       const command = desiredStatus === AladdinDesiredDoorStatus.OPEN ? 'OPEN_DOOR' : 'CLOSE_DOOR';
-      let response: AxiosResponse;
+      let response: unknown;
       try {
         // Genie refuses a shared door's command ("Unauthorized Access") unless it names the invite
         // that shared it, as the Aladdin Connect app does.
@@ -363,10 +344,13 @@ export class AladdinConnect {
             ? { command }
             : { command, invite_id: await this.inviteIdFor(door), barrierType: 'DOOR' };
         response = await this.withAccessToken((token) =>
-          this.session.post(
+          request(
             `https://${AladdinConnect.API_HOST}/command/devices/${door.deviceId}/doors/${door.index}`,
-            body,
-            { headers: { Authorization: `Bearer ${token}` } },
+            {
+              method: 'POST',
+              body: JSON.stringify(body),
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            },
           ),
         );
       } catch (error: unknown) {
@@ -380,7 +364,7 @@ export class AladdinConnect {
       }
 
       if (this.config.logApiResponses) {
-        this.log.debug('[API] Genie %s response: %s', command, JSON.stringify(response.data));
+        this.log.debug('[API] Genie %s response: %s', command, JSON.stringify(response));
       }
     });
     // Poll fast, starting almost immediately, until the door gets there, so HomeKit sees it start
@@ -395,12 +379,12 @@ export class AladdinConnect {
    * The id of the accepted invite through which the door's owner shared it with this account.
    */
   private async inviteIdFor(door: AladdinDoor): Promise<string> {
-    const response: AxiosResponse<AladdinInvitesEntity> = await this.withAccessToken((token) =>
-      this.session.get(`https://${AladdinConnect.API_HOST}/invites`, {
+    const response = await this.withAccessToken((token) =>
+      request<AladdinInvitesEntity>(`https://${AladdinConnect.API_HOST}/invites`, {
         headers: { Authorization: `Bearer ${token}` },
       }),
     );
-    const invite = response.data.recv?.find(
+    const invite = response.recv?.find(
       (invite) =>
         invite.user_id === door.ownerId && invite.status === 'accepted' && invite.is_enabled,
     );
@@ -418,7 +402,7 @@ export class AladdinConnect {
     try {
       return await request(await this.getAccessToken());
     } catch (error: unknown) {
-      if (axios.isAxiosError(error) && error.response?.status === 401) {
+      if (error instanceof HttpError && error.status === 401) {
         this.log.debug('[API] Access token was rejected; getting a new one');
         this.accessToken = null;
         return request(await this.getAccessToken());
@@ -487,14 +471,15 @@ export class AladdinConnect {
           }
         : { REFRESH_TOKEN: this.refreshToken, SECRET_HASH: secretHash };
 
-    const response: AxiosResponse<AwsCognitoInitiateAuthResponse> = await this.session.post(
+    const response = await request<AwsCognitoInitiateAuthResponse>(
       `https://${AladdinConnect.AUTH_HOST}`,
       {
-        ClientId: AladdinConnect.AUTH_CLIENT_ID,
-        AuthFlow: flow,
-        AuthParameters: authParameters,
-      },
-      {
+        method: 'POST',
+        body: JSON.stringify({
+          ClientId: AladdinConnect.AUTH_CLIENT_ID,
+          AuthFlow: flow,
+          AuthParameters: authParameters,
+        }),
         headers: {
           'Content-Type': 'application/x-amz-json-1.1',
           'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth',
@@ -502,7 +487,7 @@ export class AladdinConnect {
       },
     );
 
-    const result = response.data?.AuthenticationResult;
+    const result = response?.AuthenticationResult;
     if (!result?.AccessToken) {
       throw new Error('Login response did not contain an access token');
     }
@@ -533,22 +518,21 @@ export class AladdinConnect {
 
   /** Whether Cognito rejected the credentials, as opposed to the request failing. */
   private static isNotAuthorized(error: unknown): boolean {
-    if (!axios.isAxiosError(error) || error.response?.status !== 400) {
+    if (!(error instanceof HttpError) || error.status !== 400) {
       return false;
     }
-    const type = (error.response.data as { __type?: string } | undefined)?.__type ?? '';
+    const type = (error.data as { __type?: string } | undefined)?.__type ?? '';
     return type.endsWith('NotAuthorizedException');
   }
 
   /** A short, log-friendly description of an error, including Genie/Cognito's own reason. */
   static describeError(error: unknown): string {
-    if (axios.isAxiosError(error)) {
-      const status = error.response?.status;
-      if (status) {
-        const detail = AladdinConnect.errorDetail(error.response?.data);
-        return `HTTP ${status}${detail ? `: ${detail}` : ''}`;
-      }
-      return error.code ? `${error.code}: ${error.message}` : error.message;
+    if (error instanceof HttpError) {
+      const detail = AladdinConnect.errorDetail(error.data);
+      return `HTTP ${error.status}${detail ? `: ${detail}` : ''}`;
+    }
+    if (error instanceof Error && error.cause instanceof Error) {
+      return `${error.message}: ${error.cause.message}`;
     }
     return error instanceof Error ? error.message : String(error);
   }
