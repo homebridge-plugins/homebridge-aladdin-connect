@@ -53,6 +53,7 @@ The following are outputs from frequently run commands. Reference them instead o
 ├── dist/                 # Compiled JavaScript output (gitignored)
 ├── src/                  # TypeScript source code
 │   ├── aladdinConnect.ts # Main API client for Aladdin Connect service
+│   ├── http.ts           # HTTP requests and retry handling
 │   ├── index.ts          # Plugin registration entry point
 │   ├── platform.ts       # Main platform implementation
 │   ├── platformAccessory.ts # Garage door accessory implementation
