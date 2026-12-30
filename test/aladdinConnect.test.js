@@ -460,3 +460,21 @@ test("backs off while Genie is unreachable and recovers", async () => {
   await client.poll();
   assert.equal(scheduled.at(-1), 15000);
 });
+
+test("a failed operation releases the queue for the next door request", async () => {
+  const request = client.withAccessToken.bind(client);
+  const order = [];
+  client.withAccessToken = async (send) => {
+    order.push("start");
+    await new Promise((resolve) => setImmediate(resolve));
+    order.push("end");
+    if (order.length === 2) throw new Error("first request failed");
+    return request(send);
+  };
+  const first = client.getAllDoors();
+  const second = client.getAllDoors();
+  await assert.rejects(first, /first request failed/);
+  assert.equal((await second).length, 1);
+  assert.deepEqual(order, ["start", "end", "start", "end"]);
+  assert.equal(logins(), 1);
+});

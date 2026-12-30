@@ -4,7 +4,6 @@ import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import axiosRetry from 'axios-retry';
 import PubSub from 'pubsub-js';
 import Token = PubSubJS.Token;
-import AsyncLock from 'async-lock';
 import { createHmac } from 'crypto';
 
 interface AwsCognitoInitiateAuthResponse {
@@ -131,6 +130,20 @@ export interface AladdinConnectConfig {
  */
 export const COMMAND_TIMEOUT_MS = 60 * 1000;
 
+// Each operation waits for its predecessor, even when that predecessor failed.
+class Mutex {
+  private tail = Promise.resolve();
+
+  run<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(operation);
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+}
+
 export class AladdinConnect {
   private static readonly PUB_SUB_DOOR_STATUS_TOPIC = 'door';
 
@@ -157,10 +170,8 @@ export class AladdinConnect {
   private static readonly AUTH_CLIENT_SECRET =
     '7bokto0ep96055k42fnrmuth84k7jdcjablestb7j53o8lp63v5';
 
-  private static readonly DOOR_STATUS_LOCK = 'DOOR_STATUS';
-  private static readonly AUTH_LOCK = 'AUTH';
-
-  private readonly lock = new AsyncLock();
+  private readonly doorLock = new Mutex();
+  private readonly authLock = new Mutex();
   private readonly session: AxiosInstance;
 
   private accessToken: string | null = null;
@@ -305,7 +316,7 @@ export class AladdinConnect {
   }
 
   async getAllDoors(): Promise<AladdinDoor[]> {
-    return this.lock.acquire(AladdinConnect.DOOR_STATUS_LOCK, async (): Promise<AladdinDoor[]> => {
+    return this.doorLock.run(async (): Promise<AladdinDoor[]> => {
       const response: AxiosResponse<AladdinDevicesEntity> = await this.withAccessToken((token) =>
         this.session.get(`https://${AladdinConnect.API_HOST}/devices`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -352,7 +363,7 @@ export class AladdinConnect {
    * holding the requested target at exactly the moment fast polling stops.
    */
   async setDoorStatus(door: AladdinDoor, desiredStatus: AladdinDesiredDoorStatus): Promise<number> {
-    await this.lock.acquire(AladdinConnect.DOOR_STATUS_LOCK, async () => {
+    await this.doorLock.run(async () => {
       const command = desiredStatus === AladdinDesiredDoorStatus.OPEN ? 'OPEN_DOOR' : 'CLOSE_DOOR';
       let response: AxiosResponse;
       try {
@@ -428,7 +439,7 @@ export class AladdinConnect {
   }
 
   private async getAccessToken(): Promise<string> {
-    return this.lock.acquire(AladdinConnect.AUTH_LOCK, async () => {
+    return this.authLock.run(async () => {
       if (this.accessToken && Date.now() < this.accessTokenExpiresAt) {
         return this.accessToken;
       }
