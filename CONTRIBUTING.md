@@ -1,6 +1,6 @@
 ## Setup Development Environment
 
-To develop Homebridge plugins you must have Node.js 12 or later installed, and a modern code editor such as [VS Code](https://code.visualstudio.com/). This plugin uses [TypeScript](https://www.typescriptlang.org/) to make development easier and comes with pre-configured settings for [VS Code](https://code.visualstudio.com/) and ESLint. If you are using VS Code install these extensions:
+To develop Homebridge plugins you must have a supported Node.js version (22.12+, 24.x, or 26.x) installed, and a modern code editor such as [VS Code](https://code.visualstudio.com/). This plugin uses [TypeScript](https://www.typescriptlang.org/) to make development easier and comes with pre-configured settings for [VS Code](https://code.visualstudio.com/) and ESLint. If you are using VS Code install these extensions:
 
 - [ESLint](https://marketplace.visualstudio.com/items?itemName=dbaeumer.vscode-eslint)
 
@@ -45,11 +45,11 @@ automatically between changes you can run:
 npm run watch
 ```
 
-This will launch an instance of Homebridge in debug mode which will restart every time you make a
-change to the source code. It will load the config stored in the default location under
-`~/.homebridge`. You may need to stop other running instances of Homebridge while using this command
-to prevent conflicts. You can adjust the Homebridge startup command in the
-[`nodemon.json`](./nodemon.json) file.
+This builds and links the plugin, then starts Homebridge in debug mode using the local
+`./config` directory. TypeScript watches `src` and emits JavaScript only after a
+successful build. Node restarts Homebridge when a loaded module changes.
+Stop any conflicting Homebridge instances before running this command.
+You can adjust the startup options in the `watch` script in [package.json](./package.json).
 
 ## Versioning
 

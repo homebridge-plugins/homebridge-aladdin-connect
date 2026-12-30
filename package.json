@@ -35,7 +35,7 @@
     "lint": "npm run eslint",
     "lint-fix": "npm run eslint-fix && npm run prettier-fix",
     "fmt": "npm run lint-fix",
-    "watch": "npm run build && npm link && nodemon",
+    "watch": "npm run build && npm link && (tsc --watch --noEmitOnError --preserveWatchOutput & node --watch --watch-preserve-output --inspect --trace-warnings node_modules/homebridge/bin/homebridge.js --insecure --debug --user-storage-path ./config)",
     "build": "rm -rf ./dist && tsc",
     "test": "npm run build && node --test test/*.test.js",
     "prepublishOnly": "npm run lint && npm run build"
@@ -64,7 +64,6 @@
     "eslint": "<9",
     "homebridge": "^2.4.0",
     "homebridge-config-ui-x": "^5.6.1",
-    "nodemon": "^3.1.10",
     "prettier": "^3.6.2",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.2"
@@ -72,9 +71,6 @@
   "overrides": {
     "file-entry-cache": {
       "flat-cache": "^4.0.1"
-    },
-    "nodemon": {
-      "minimatch": "^11.0.8"
     }
   }
 }
